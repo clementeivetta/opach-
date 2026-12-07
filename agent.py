@@ -156,54 +156,65 @@ def format_alert(ev: OpportunityEvaluation, url: str) -> str:
         f"🔗 {url}"
     )
 
-
 def main() -> None:
+    print("Starting Opportunity Hunter...", flush=True)
     firecrawl = Firecrawl(api_key=os.environ["FIRECRAWL_API_KEY"])
-    gemini = genai.Client()  # Reads GEMINI_API_KEY automatically
+    gemini = genai.Client()
 
     seen_urls = load_seen_urls()
+    print(f"Loaded {len(seen_urls)} previously seen URLs.", flush=True)
     candidate_urls: list[str] = []
 
-    # 1. Discover URLs
-    for query in SEARCH_QUERIES:
+    # 1. Discover URLs (with explicit 20s timeout per query)
+    for idx, query in enumerate(SEARCH_QUERIES, 1):
+        print(f"[Search {idx}/{len(SEARCH_QUERIES)}] {query[:60]}...", flush=True)
         try:
-            results = firecrawl.search(query, limit=MAX_RESULTS_PER_QUERY)
-            for item in results.web or []:
+            results = firecrawl.search(
+                query,
+                limit=MAX_RESULTS_PER_QUERY,
+                timeout=20000,
+            )
+            found = results.web or []
+            print(f"  -> Returned {len(found)} results", flush=True)
+            for item in found:
                 url = getattr(item, "url", None)
                 if url and url not in seen_urls and url not in candidate_urls:
                     candidate_urls.append(url)
         except Exception as e:
-            print(f"[Search error] {query}: {e}")
+            print(f"  [Search error] {e}", flush=True)
+        time.sleep(2)
 
-    print(f"Found {len(candidate_urls)} new URLs to inspect.")
+    print(f"Found {len(candidate_urls)} new URLs. Processing up to 10 this run.", flush=True)
 
-    # 2. Scrape & score only unseen URLs
+    # 2. Scrape & score up to 10 unseen URLs
     matches_sent = 0
-    for url in candidate_urls:
-        seen_urls.add(url)  # Mark seen regardless so we don't re-scrape dead/irrelevant pages
-        try:
-            scraped = firecrawl.scrape(url, formats=["markdown"], timeout=20000)
-            markdown = getattr(scraped, "markdown", None)
-            if not markdown or len(markdown) < 200:
-                continue
+    try:
+        for i, url in enumerate(candidate_urls[:10], 1):
+            print(f"[Scrape {i}/10] {url}", flush=True)
+            seen_urls.add(url)
+            try:
+                scraped = firecrawl.scrape(url, formats=["markdown"], timeout=20000)
+                markdown = getattr(scraped, "markdown", None)
+                if not markdown or len(markdown) < 200:
+                    print("  -> Skipped (empty/short page)", flush=True)
+                    continue
 
-            ev = evaluate_page(gemini, url, markdown)
-            print(f"Scored {ev.match_score}/10 | {ev.funding_status} | {url}")
+                ev = evaluate_page(gemini, url, markdown)
+                print(f"  -> Scored {ev.match_score}/10 | {ev.funding_status}", flush=True)
 
-            if (
-                ev.is_relevant_opportunity
-                and ev.match_score >= MIN_SCORE_TO_NOTIFY
-                and ev.funding_status != "unfunded"
-            ):
-                send_telegram(format_alert(ev, url))
-                matches_sent += 1
-                time.sleep(1)  # Avoid Telegram rate limits
-        except Exception as e:
-            print(f"[Process error] {url}: {e}")
-
-    save_seen_urls(seen_urls)
-    print(f"Done. Sent {matches_sent} alerts. Total tracked URLs: {len(seen_urls)}.")
-
+                if (
+                    ev.is_relevant_opportunity
+                    and ev.match_score >= MIN_SCORE_TO_NOTIFY
+                    and ev.funding_status != "unfunded"
+                ):
+                    send_telegram(format_alert(ev, url))
+                    matches_sent += 1
+                time.sleep(6)  # Stays under Firecrawl's 10 req/min free limit
+            except Exception as e:
+                print(f"  [Process error] {e}", flush=True)
+    finally:
+        save_seen_urls(seen_urls)
+        print(f"Done. Sent {matches_sent} alerts. Total tracked URLs: {len(seen_urls)}.", flush=True)
 
 if __name__ == "__main__":
     main()
