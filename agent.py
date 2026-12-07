@@ -86,7 +86,10 @@ class OpportunityEvaluation(BaseModel):
 def load_seen_urls() -> set[str]:
     if not SEEN_FILE.exists():
         return set()
-    return set(json.loads(SEEN_FILE.read_text(encoding="utf-8")))
+    content = SEEN_FILE.read_text(encoding="utf-8").strip()
+    if not content:
+        return set()
+    return set(json.loads(content))
 
 
 def save_seen_urls(urls: set[str]) -> None:
