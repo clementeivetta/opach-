@@ -1,0 +1,4 @@
+firecrawl-py
+google-genai
+pydantic
+requests
