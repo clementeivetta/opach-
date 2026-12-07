@@ -19,7 +19,9 @@ REPORTS_DIR = Path("reports")
 MIN_SCORE_TO_NOTIFY = 7
 MAX_RESULTS_PER_QUERY = 3
 MAX_SCRAPES_PER_RUN = 14  # Includes 2nd-hop deep dives
-MODEL_NAME = "gemini-2.5-flash"
+MODEL_NAME = "gemini-3.5-flash-lite"
+BLOCKED_DOMAINS = ("facebook.com", "instagram.com", "linkedin.com", "x.com", "twitter.com")
+
 
 CANDIDATE_PROFILE = """
 - Name: Clemente Ivetta (Córdoba, Argentina)
@@ -116,7 +118,6 @@ Generate 9 clean, high-signal search queries:
     )
     return DeepQueryPlan.model_validate_json(resp.text)
 
-
 def evaluate_page(
     client: genai.Client, url: str, markdown: str, pool_tag: str
 ) -> OpportunityEvaluation:
@@ -136,16 +137,24 @@ Rules:
 - Cap at 4 if expired (before Dec 2026), news-only with no way to apply/contact, or tuition-only.
 - If this is a general lab/department page, extract up to 2 promising_sub_links (e.g. open positions, thesis topics, join us)."""
 
-    resp = client.models.generate_content(
-        model=MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=OpportunityEvaluation,
-        ),
-    )
-    return OpportunityEvaluation.model_validate_json(resp.text)
-
+    for attempt in range(3):
+        try:
+            resp = client.models.generate_content(
+                model=MODEL_NAME,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=OpportunityEvaluation,
+                ),
+            )
+            return OpportunityEvaluation.model_validate_json(resp.text)
+        except Exception as e:
+            if "503" in str(e) and attempt < 2:
+                wait_s = 5 * (attempt + 1)
+                print(f"  [Gemini 503] Retrying in {wait_s}s...", flush=True)
+                time.sleep(wait_s)
+                continue
+            raise
 
 def send_telegram(message: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -273,17 +282,26 @@ def main() -> None:
             url, pool_tag, depth = queue.pop(0)
             if url in seen_urls:
                 continue
-            seen_urls.add(url)
+            
+            if any(d in url.lower() for d in BLOCKED_DOMAINS):
+                seen_urls.add(url)
+                print(f"[Skipped blocked domain] {url}", flush=True)
+                continue
+            
+
             scrapes_done += 1
             print(f"[{scrapes_done}/{MAX_SCRAPES_PER_RUN}] (depth {depth}) {pool_tag} | {url}", flush=True)
 
             try:
+                
                 scraped = firecrawl.scrape(url, formats=["markdown"], timeout=20000)
                 markdown = getattr(scraped, "markdown", None)
                 if not markdown or len(markdown) < 200:
+                    seen_urls.add(url)
                     continue
 
                 ev = evaluate_page(gemini, url, markdown, pool_tag)
+                seen_urls.add(url)
                 print(
                     f"  -> {ev.match_score}/10 | {ev.field_label} | {ev.funding_status} | {ev.title}",
                     flush=True,
