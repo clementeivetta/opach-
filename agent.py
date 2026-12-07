@@ -182,7 +182,7 @@ def main() -> None:
     for url in candidate_urls:
         seen_urls.add(url)  # Mark seen regardless so we don't re-scrape dead/irrelevant pages
         try:
-            scraped = firecrawl.scrape(url, formats=["markdown"])
+            scraped = firecrawl.scrape(url, formats=["markdown"], timeout=20000)
             markdown = getattr(scraped, "markdown", None)
             if not markdown or len(markdown) < 200:
                 continue
